@@ -641,7 +641,7 @@ USER_MSG_TIME_JS_MARKERS_OLD = (
     "__cceUserMsgStampInstalledV5=true",
 )
 
-# --- Auto-scroll to bottom: REMOVED (Build 10, 2026-08-25) ------------------
+# --- Always-on auto-scroll pin: REMOVED (Build 10, 2026-08-25) --------------
 # Builds 8 and 9 injected an IIFE that pinned the messages container to the
 # bottom on every DOM mutation. Build 8 had no gate and fought every scroll-up.
 # Build 9 added the standard within-64px stick-to-bottom gate, which still left
@@ -649,7 +649,179 @@ USER_MSG_TIME_JS_MARKERS_OLD = (
 # and snapped James back down, and the rAF pin could land between his wheel
 # input and the scroll event. James asked for zero hesitation when scrolling up,
 # so the whole patch is gone and the panel uses Anthropic's stock scroll
-# behavior. Do NOT reintroduce a MutationObserver-driven scroll pin here.
+# behavior.
+#
+# --- Auto-scroll SWITCH: follow the newest line, on / off (2026-12-25) ------
+# James, 2026-12-25: "Sometimes I probably want it live scrolling down. Other
+# times I may not. So we need to be able to switch modes."
+#
+# THE RULE NOW (this replaces the flat "do NOT reintroduce a scroll pin"):
+# never an ALWAYS-ON pin, never a MutationObserver-driven pin, and never a pin
+# that re-arms itself from scroll POSITION alone. Following the bottom is
+# allowed only as this switch, built so it cannot fight a scroll-up:
+#
+#   1. It is a switch, and it is OFF unless thrown. Off = Anthropic's stock
+#      scroll behavior, byte for byte (the code below does nothing but keep its
+#      little button in the input footer).
+#   2. No MutationObserver. A 100 ms timer checks the message list and, only if
+#      it is not already at the bottom, moves it there. Build 8/9 pinned inside
+#      the DOM-mutation callback, i.e. many times per streamed token.
+#   3. A scroll-up PAUSES following, and the pause is a LATCH. A wheel or
+#      trackpad swipe up sets it from the wheel event itself, which fires
+#      BEFORE the scroll it causes, so the timer can never land between his
+#      input and the scroll event (the Build 9 race). While the mouse is held
+#      down in the message list (scrollbar drag, selecting text) the timer
+#      does not pin at all. A press or a PageUp / ArrowUp / Home key marks
+#      "he is acting"; for the next 1.5 s both the timer and the scroll event
+#      treat any upward move as his and pause instead of pinning. Upward moves
+#      with no input behind them (the list shrinking) are never a pause, so
+#      hands-free following does not silently stop.
+#   4. Nothing re-arms a paused panel except the person: scrolling DOWN until
+#      the list is at the very bottom, or clicking the switch. Build 9 re-armed
+#      whenever the position was inside a 64px band, so a small scroll-up was
+#      snapped back. Here a scroll-up of even 1px stays paused, because only
+#      downward movement can resume.
+#
+# Where the switch is: a small arrow button in the input footer, right after
+# the "/" command-menu button. Teal = following, amber = paused while you read
+# up, dim with a strike = off. It sits in existing chrome, never over the chat.
+#
+# Thrown from outside the panel too: the flag file ~/.claude/vscode-autoscroll-on
+# (exists = on). A small block in extension.js checks it twice a second and
+# posts {type:"cce_autoscroll",on:bool} into each chat webview, the same way the
+# session-title pipeline posts "cce_override_update"; a click on the button
+# posts {type:"cce_autoscroll_set"} back and the host creates/removes the flag,
+# so every open panel and `bin/panel-autoscroll status` agree. The webview
+# block also carries the flag's state at patch time as its starting value, so a
+# panel shows the right state before the host's first message (and still works
+# when the extension host has not been restarted since the patch landed).
+AUTOSCROLL_FLAG = Path.home() / ".claude" / "vscode-autoscroll-on"
+AUTOSCROLL_WV_START = "/*__cce_autoscroll_v1__*/"
+AUTOSCROLL_WV_END = "/*__cce_autoscroll_end__*/"
+AUTOSCROLL_WV_BLOCK_RE = re.compile(
+    re.escape(AUTOSCROLL_WV_START) + r".*?" + re.escape(AUTOSCROLL_WV_END), re.S
+)
+AUTOSCROLL_WV_JS = r"""(function(){try{
+if(globalThis.__cceAutoScroll)return;
+var S=globalThis.__cceAutoScroll={on:__CCE_AUTOSCROLL_DEFAULT__,hostOn:null,hold:false,gesture:0,epoch:0,api:null,btn:null};
+var SEL='[class*="messagesContainer_"]',NS="http://www.w3.org/2000/svg",states=new WeakMap();
+try{var _acq=window.acquireVsCodeApi;if(typeof _acq==="function")window.acquireVsCodeApi=function(){var a=_acq.apply(this,arguments);S.api=a;return a}}catch(_){}
+function now(){return Date.now()}
+function gap(e){return e.scrollHeight-e.clientHeight-e.scrollTop}
+function isScroller(e){return !!(e&&e.nodeType===1&&e.matches&&e.matches(SEL))}
+function scrollers(){var c=document.querySelectorAll(SEL),o=[];for(var i=0;i<c.length;i++){if(c[i].clientHeight>0)o.push(c[i])}return o}
+function st(e){var s=states.get(e);if(!s||s.epoch!==S.epoch){s={epoch:S.epoch,top:e.scrollTop,paused:false};states.set(e,s)}return s}
+function userActing(){return S.hold||now()-S.gesture<1500}
+function anyPaused(){var c=scrollers();for(var i=0;i<c.length;i++){if(st(c[i]).paused)return true}return false}
+function pause(s){if(!s.paused){s.paused=true;render()}}
+function resume(s){if(s.paused){s.paused=false;render()}}
+function mode(){return !S.on?"off":(anyPaused()?"paused":"on")}
+var TITLES={on:"Auto-scroll is on: the chat follows the newest line. Click to turn it off.",paused:"Auto-scroll is paused while you read. Scroll to the bottom or click to follow again.",off:"Auto-scroll is off. Click to follow the newest line."};
+function el(n,a){var x=document.createElementNS(NS,n);for(var k in a)x.setAttribute(k,a[k]);return x}
+function makeBtn(){var b=document.createElement("button");b.type="button";b.id="cce-autoscroll-btn";
+var g=el("svg",{width:"26",height:"26",viewBox:"0 0 26 26",fill:"none",stroke:"currentColor","stroke-width":"1.6","stroke-linecap":"round","stroke-linejoin":"round","aria-hidden":"true"});
+g.appendChild(el("path",{d:"M13 6.5v9M9.5 12l3.5 3.5 3.5-3.5M8 19.5h10"}));
+var x=el("path",{d:"M7 6l12 14","data-cce-strike":"1"});g.appendChild(x);b.appendChild(g);
+b.addEventListener("mousedown",function(ev){ev.preventDefault()});
+b.addEventListener("click",function(ev){ev.preventDefault();ev.stopPropagation();toggle()});return b}
+function render(){var b=S.btn;if(!b)return;var m=mode();if(b.getAttribute("data-cce-autoscroll")===m)return;
+b.setAttribute("data-cce-autoscroll",m);b.title=TITLES[m];b.setAttribute("aria-label",TITLES[m]);b.setAttribute("aria-pressed",S.on?"true":"false");
+b.style.color=m==="on"?"#14b8a6":(m==="paused"?"var(--vscode-editorWarning-foreground,#cca700)":"");b.style.opacity=m==="off"?"0.5":"1";
+var x=b.querySelector("[data-cce-strike]");if(x)x.style.display=m==="off"?"":"none"}
+function ensureBtn(){var f=document.querySelector('[class*="inputFooter_"]');if(!f)return;var b=S.btn;if(b&&b.parentNode===f)return;
+if(!b)b=S.btn=makeBtn();var mb=f.querySelector('[class*="menuButton_"]');if(mb&&mb!==b)b.className=mb.className;
+if(mb&&mb.parentNode===f)f.insertBefore(b,mb.nextSibling);else f.appendChild(b);b.removeAttribute("data-cce-autoscroll");render()}
+function tick(){try{ensureBtn();if(!S.on||S.hold)return;var c=scrollers();for(var i=0;i<c.length;i++){var e=c[i],s=st(e);if(s.paused)continue;
+var g=gap(e);if(userActing()&&e.scrollTop<s.top-1&&g>4){pause(s);s.top=e.scrollTop;continue}
+if(g>1)e.scrollTop=e.scrollHeight;s.top=e.scrollTop}}catch(_){}}
+function setOn(v){S.on=!!v;S.epoch++;render();if(S.on)tick()}
+function toggle(){if(S.on&&anyPaused()){S.epoch++;render();tick();return}
+setOn(!S.on);try{if(S.api)S.api.postMessage({type:"cce_autoscroll_set",on:S.on})}catch(_){}}
+S.toggle=toggle;S.setOn=setOn;S.tick=tick;S.mode=mode;
+document.addEventListener("scroll",function(ev){try{var e=ev.target;if(!isScroller(e))return;var s=st(e),t=e.scrollTop,g=gap(e);
+if(S.on){if(!s.paused&&t<s.top-1&&g>4&&userActing())pause(s);else if(s.paused&&t>s.top&&g<=4)resume(s)}
+s.top=t}catch(_){}},true);
+window.addEventListener("wheel",function(ev){try{if(!S.on)return;var t=ev.target,e=t&&t.closest?t.closest(SEL):null;if(!e)return;var s=st(e);
+if(ev.deltaY<0&&Math.abs(ev.deltaY)>=Math.abs(ev.deltaX)){if(e.scrollHeight>e.clientHeight+4){S.gesture=now();pause(s)}}
+else if(ev.deltaY>0&&s.paused&&gap(e)<=1)resume(s)}catch(_){}},{capture:true,passive:true});
+window.addEventListener("pointerdown",function(ev){try{S.gesture=now();var t=ev.target;if(t&&t.closest&&t.closest(SEL))S.hold=true}catch(_){}},true);
+function release(){if(S.hold){S.hold=false;S.gesture=now()}}
+window.addEventListener("pointerup",release,true);window.addEventListener("pointercancel",release,true);window.addEventListener("blur",release);
+window.addEventListener("pointermove",function(ev){if(S.hold&&ev.buttons===0)release()},{capture:true,passive:true});
+window.addEventListener("keydown",function(ev){try{if(!S.on)return;var k=ev.key;if(k!=="PageUp"&&k!=="ArrowUp"&&k!=="Home"&&!(k===" "&&ev.shiftKey))return;
+var t=ev.target;if(t&&(t.isContentEditable||/^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName||"")))return;
+S.gesture=now()}catch(_){}},true);
+window.addEventListener("message",function(ev){try{var d=ev&&ev.data;if(!d||d.type!=="cce_autoscroll")return;var v=!!d.on;if(v===S.hostOn)return;S.hostOn=v;if(v!==S.on)setOn(v)}catch(_){}});
+setInterval(tick,100);
+}catch(_){}})();"""
+
+# Extension-host half. Inserted just before `this.webviews.add(<surface>)` in
+# the two CHAT surfaces (sidebar view and editor panel; the session-list view
+# has no chat and is skipped). The panel variable is captured from
+# `isVisible:()=><panel>.visible` a few statements earlier, so a re-minify
+# that renames it does not break the patch.
+AUTOSCROLL_HOST_START = "/*__cce_autoscroll_host_v1__*/"
+AUTOSCROLL_HOST_END = "/*__cce_autoscroll_host_end__*/"
+AUTOSCROLL_HOST_BLOCK_RE = re.compile(
+    re.escape(AUTOSCROLL_HOST_START) + r".*?" + re.escape(AUTOSCROLL_HOST_END) + ",", re.S
+)
+AUTOSCROLL_HOST_SITE_RE = re.compile(
+    r"(isVisible:\(\)=>([A-Za-z_$][\w$]*)\.visible,isChatSurface:!0,(?:(?!isVisible:).){0,600}?[,;])"
+    r"(this\.webviews\.add\()"
+)
+AUTOSCROLL_HOST_JS = (
+    '(function(_p){try{'
+    'var _fs=require("fs"),_d=require("path").join(require("os").homedir(),".claude"),'
+    '_f=require("path").join(_d,"vscode-autoscroll-on"),_last=null,_n=0,_t=null;'
+    'var _send=function(){try{var _on=_fs.existsSync(_f);_n=(_n+1)%4;'
+    'if(_on!==_last||_n===0){_last=_on;_p.webview.postMessage({type:"cce_autoscroll",on:_on})}}catch(e){}};'
+    '_t=setInterval(_send,500);'
+    'try{_p.onDidDispose(function(){clearInterval(_t)})}catch(e){}'
+    'try{_p.webview.onDidReceiveMessage(function(m){try{'
+    'if(!m||m.type!=="cce_autoscroll_set")return;'
+    'if(m.on){_fs.mkdirSync(_d,{recursive:true});_fs.writeFileSync(_f,"on\\n")}'
+    'else{try{_fs.unlinkSync(_f)}catch(e){}}'
+    '_last=null;_send()}catch(e){}})}catch(e){}'
+    '_send()}catch(e){}})'
+)
+
+
+def patch_autoscroll_webview(text: str) -> tuple[str, list[str], list[str]]:
+    """Put the auto-scroll switch (button + follow logic) at the top of the
+    webview bundle. Refreshed in place, so a new version of the block or a
+    changed flag state replaces the old one."""
+    default = "true" if AUTOSCROLL_FLAG.exists() else "false"
+    block = (
+        AUTOSCROLL_WV_START
+        + AUTOSCROLL_WV_JS.replace("__CCE_AUTOSCROLL_DEFAULT__", default)
+        + AUTOSCROLL_WV_END
+    )
+    if block in text:
+        return text, [], ["autoscroll-switch (already)"]
+    if AUTOSCROLL_WV_BLOCK_RE.search(text):
+        new_text = AUTOSCROLL_WV_BLOCK_RE.sub(lambda _: block, text, count=1)
+        return new_text, [f"autoscroll-switch (refreshed, starts {default})"], []
+    return block + "\n" + text, [f"autoscroll-switch (starts {default})"], []
+
+
+def patch_autoscroll_host(text: str) -> tuple[str, list[str], list[str]]:
+    """Make the extension host tell each chat panel whether the flag file
+    exists, and create/remove the flag when the panel's button is clicked."""
+    stripped = AUTOSCROLL_HOST_BLOCK_RE.sub("", text)
+
+    def _ins(m: re.Match) -> str:
+        return (
+            m.group(1) + AUTOSCROLL_HOST_START + AUTOSCROLL_HOST_JS
+            + "(" + m.group(2) + ")" + AUTOSCROLL_HOST_END + "," + m.group(3)
+        )
+
+    new_text, n = AUTOSCROLL_HOST_SITE_RE.subn(_ins, stripped)
+    if n == 0:
+        # Leave whatever was there alone rather than strip a working block.
+        return text, [], ["autoscroll-host (chat-surface anchor not found)"]
+    if new_text == text:
+        return text, [], ["autoscroll-host (already)"]
+    return new_text, [f"autoscroll-host ({n} chat surfaces)"], []
 
 # --- Gold star on the active Local/Web tab ----------------------------------
 # Build 28 originally placed this star on `.sessionItem_OOQiHg.active_OOQiHg`
@@ -1839,6 +2011,11 @@ def patch_js(ext_dir: Path) -> str:
     applied.extend(ck_applied)
     skipped.extend(ck_skipped)
 
+    # --- Patch: auto-scroll switch (button + follow logic) ---
+    text, as_applied, as_skipped = patch_autoscroll_webview(text)
+    applied.extend(as_applied)
+    skipped.extend(as_skipped)
+
     # --- Patch: image-only submit ---
     text, img_applied, img_skipped = patch_image_only_submit(text)
     applied.extend(img_applied)
@@ -2539,6 +2716,10 @@ def patch_extension_js(ext_dir: Path) -> str:
     text, sme_applied, sme_skipped = patch_strip_broken_move_editor(text)
     applied.extend(sme_applied)
     skipped.extend(sme_skipped)
+
+    text, ash_applied, ash_skipped = patch_autoscroll_host(text)
+    applied.extend(ash_applied)
+    skipped.extend(ash_skipped)
 
     # --- Structural sanity check: warn when an applied patch may have
     # silently regressed because Anthropic restructured surrounding code.

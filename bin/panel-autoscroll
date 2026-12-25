@@ -1,0 +1,30 @@
+#!/bin/bash
+# Throw the Claude Code panel's auto-scroll switch from outside VS Code.
+#
+#   panel-autoscroll on       follow the newest line as it arrives
+#   panel-autoscroll off      leave the chat where it is (stock behavior)
+#   panel-autoscroll toggle   flip it
+#   panel-autoscroll status   print "on" or "off"
+#
+# The switch is one flag file: it exists = on. The patched extension checks it
+# twice a second and tells every open chat panel, so the change shows up on the
+# arrow button in the input footer within about a second. Clicking that button
+# creates or removes the same file.
+
+set -euo pipefail
+
+FLAG="${CLAUDE_PANEL_AUTOSCROLL_FLAG:-$HOME/.claude/vscode-autoscroll-on}"
+
+state() { if [ -e "$FLAG" ]; then echo on; else echo off; fi; }
+turn_on() { mkdir -p "$(dirname "$FLAG")"; printf 'on\n' > "$FLAG"; }
+turn_off() { rm -f "$FLAG"; }
+
+case "${1:-status}" in
+    on) turn_on ;;
+    off) turn_off ;;
+    toggle) if [ -e "$FLAG" ]; then turn_off; else turn_on; fi ;;
+    status) ;;
+    *) echo "usage: panel-autoscroll on|off|toggle|status" >&2; exit 2 ;;
+esac
+
+state

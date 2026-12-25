@@ -86,6 +86,12 @@ Code — it is a fan smoothing the edges.
 
 **Messages**
 - An arrival timestamp on each message.
+- An auto-scroll switch — a small arrow button beside the `/` button under the
+  input. On (teal), the chat follows the newest line so you can work
+  hands-free. Scroll up and it pauses (amber) and leaves you alone; scroll back
+  to the bottom or click it to follow again. Off (dim), scrolling is stock.
+  Flip it from a terminal with `bin/panel-autoscroll on|off|toggle|status`
+  (the switch is the file `~/.claude/vscode-autoscroll-on`).
 
 **`@` mentions**
 - Find folders by their own name (stock only finds folders as a byproduct of
